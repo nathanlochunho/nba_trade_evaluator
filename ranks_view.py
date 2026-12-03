@@ -5,7 +5,7 @@ import threading
 import time
 import traceback
 import flet as ft
-from nba_data import CURRENT_SEASON, get_all_season_players_with_stats
+from nba_data import CURRENT_SEASON, get_all_season_players_with_stats, get_player_9cat_stats
 from evaluator import calculate_player_zscore, CAT_ORDER
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -25,7 +25,17 @@ CAT_LABELS = {
 
 # Shared across all Flet browser sessions in the server process
 _SERVER_RANKS_CACHE: dict[str, dict] = {}
+# Players added via Analyzer search that were missed by bulk byathlete fetches, per season
+_SUPPLEMENTED_PLAYERS_BY_SEASON: dict[str, dict[str, dict]] = {}
 _CACHE_LOCK = threading.Lock()
+
+
+def _player_key(entry: dict) -> str:
+    ath_id = str(entry.get("id") or entry.get("athlete_id") or "").strip()
+    if ath_id:
+        return f"id:{ath_id}"
+    name = str(entry.get("name") or "").strip().lower()
+    return f"name:{name}"
 
 
 def _cache_file_path(season: str) -> str:
@@ -72,6 +82,72 @@ def _write_disk_cache(season: str, players: list[dict], updated_at: float) -> No
         pass
 
 
+def _refresh_supplemented_entries(season: str) -> dict[str, dict]:
+    """Re-fetches latest 9-cat stats and recalculates Z-scores for supplemented players."""
+    with _CACHE_LOCK:
+        supplemented_map = dict(_SUPPLEMENTED_PLAYERS_BY_SEASON.get(season) or {})
+
+    if not supplemented_map:
+        return {}
+
+    refreshed_map: dict[str, dict] = {}
+    for key, supp in supplemented_map.items():
+        ath_id = str(supp.get("id") or supp.get("athlete_id") or "").strip()
+        updated = dict(supp)
+        if ath_id:
+            try:
+                latest_stats = get_player_9cat_stats(ath_id, season=season)
+                if isinstance(latest_stats, dict) and latest_stats:
+                    updated.update(latest_stats)
+            except Exception:
+                pass
+        total_z, cats = calculate_player_zscore(updated)
+        updated["total_z"] = total_z
+        updated["cats"] = cats
+        refreshed_map[key] = updated
+
+    with _CACHE_LOCK:
+        _SUPPLEMENTED_PLAYERS_BY_SEASON[season] = refreshed_map
+
+    return refreshed_map
+
+
+def _merge_supplemented_players(
+    season: str,
+    scored: list[dict],
+    refreshed_map: dict[str, dict] | None = None,
+) -> list[dict]:
+    """Re-applies any Analyzer-supplemented players missing from a fresh ranking build."""
+    supplemented_map = (
+        refreshed_map
+        if refreshed_map is not None
+        else (_SUPPLEMENTED_PLAYERS_BY_SEASON.get(season) or {})
+    )
+    if not supplemented_map:
+        return scored
+
+    existing_ids: set[str] = set()
+    existing_names: set[str] = set()
+    for p in scored:
+        pid = str(p.get("id") or p.get("athlete_id") or "").strip()
+        pname = str(p.get("name") or "").strip().lower()
+        if pid:
+            existing_ids.add(pid)
+        if pname:
+            existing_names.add(pname)
+
+    merged = list(scored)
+    for supp in supplemented_map.values():
+        spid = str(supp.get("id") or supp.get("athlete_id") or "").strip()
+        spname = str(supp.get("name") or "").strip().lower()
+        if (spid and spid in existing_ids) or (spname and spname in existing_names):
+            continue
+        total_z, cats = calculate_player_zscore(supp)
+        merged.append({**supp, "total_z": total_z, "cats": cats})
+
+    return merged
+
+
 def get_cached_ranked_players(
     season: str = CURRENT_SEASON,
     force_refresh: bool = False,
@@ -94,18 +170,20 @@ def get_cached_ranked_players(
                 _SERVER_RANKS_CACHE[season] = {"players": disk_players, "updated_at": disk_ts}
                 return disk_players, disk_ts
 
+    refreshed_supp = _refresh_supplemented_entries(season) if force_refresh else None
     raw_players = get_all_season_players_with_stats(season=season)
     scored: list[dict] = []
     for p in raw_players:
         total_z, cats = calculate_player_zscore(p)
         scored.append({**p, "total_z": total_z, "cats": cats})
 
-    scored.sort(key=lambda x: x["total_z"], reverse=True)
-    for idx, entry in enumerate(scored, start=1):
-        entry["rank"] = idx
-
-    finished_at = time.time()
     with _CACHE_LOCK:
+        scored = _merge_supplemented_players(season, scored, refreshed_map=refreshed_supp)
+        scored.sort(key=lambda x: float(x.get("total_z", 0.0)), reverse=True)
+        for idx, entry in enumerate(scored, start=1):
+            entry["rank"] = idx
+
+        finished_at = time.time()
         _SERVER_RANKS_CACHE[season] = {"players": scored, "updated_at": finished_at}
     _write_disk_cache(season, scored, finished_at)
 
@@ -120,9 +198,10 @@ def ensure_player_in_ranks_cache(
 ) -> bool:
     """
     Checks if a player is already in the cached ranks for `season`.
-    If not present and `stats` is valid, computes Z-scores, inserts into the
-    server memory + disk cache, re-sorts by total_z, and reassigns ranks.
-    Returns True if newly added.
+    If not present and `stats` is valid, computes Z-scores, records them in
+    `_SUPPLEMENTED_PLAYERS_BY_SEASON` so future refreshes keep and refresh them,
+    inserts into the server memory + disk cache, re-sorts by total_z, and
+    reassigns ranks. Returns True if newly added.
     """
     clean_season = (season or CURRENT_SEASON).strip()
     if clean_season != CURRENT_SEASON or not player_name or not isinstance(stats, dict):
@@ -131,7 +210,22 @@ def ensure_player_in_ranks_cache(
     norm_name = player_name.strip().lower()
     clean_id = str(player_id).strip() if player_id else ""
 
+    entry_data = {
+        "name": player_name.strip(),
+        "season": clean_season,
+        **stats,
+    }
+    if clean_id:
+        entry_data["id"] = clean_id
+
+    total_z, cats = calculate_player_zscore(entry_data)
+    entry_data["total_z"] = total_z
+    entry_data["cats"] = cats
+
     with _CACHE_LOCK:
+        supp_bucket = _SUPPLEMENTED_PLAYERS_BY_SEASON.setdefault(clean_season, {})
+        supp_bucket[_player_key(entry_data)] = entry_data
+
         mem_entry = _SERVER_RANKS_CACHE.get(clean_season)
         if not mem_entry:
             disk_players, disk_ts = _read_disk_cache(clean_season)
@@ -139,7 +233,7 @@ def ensure_player_in_ranks_cache(
                 mem_entry = {"players": disk_players, "updated_at": disk_ts}
                 _SERVER_RANKS_CACHE[clean_season] = mem_entry
             else:
-                return False
+                return True
 
         players = mem_entry["players"]
         for existing in players:
@@ -147,18 +241,6 @@ def ensure_player_in_ranks_cache(
             existing_name = str(existing.get("name") or "").strip().lower()
             if (clean_id and existing_id and clean_id == existing_id) or (existing_name == norm_name):
                 return False
-
-        entry_data = {
-            "name": player_name.strip(),
-            "season": clean_season,
-            **stats,
-        }
-        if clean_id:
-            entry_data["id"] = clean_id
-
-        total_z, cats = calculate_player_zscore(entry_data)
-        entry_data["total_z"] = total_z
-        entry_data["cats"] = cats
 
         updated_players = [*players, entry_data]
         updated_players.sort(key=lambda x: float(x.get("total_z", 0.0)), reverse=True)
@@ -317,13 +399,10 @@ def create_ranks_view(page: ft.Page, show_toast):
 
         q = (filter_query or "").strip().lower()
         ordered_rows: list[ft.DataRow] = []
-        visible_count = 0
 
         for idx, (z_val, entry) in enumerate(scored_entries, start=1):
             matches = (not q) or (q in entry["name_lower"])
             entry["row"].visible = matches
-            if matches:
-                visible_count += 1
             entry["rank_txt"].value = f"#{idx}"
             entry["z_txt"].value = f"{z_val:+.2f}"
             entry["z_txt"].color = (
@@ -426,11 +505,10 @@ def create_ranks_view(page: ft.Page, show_toast):
     async def _refresh_async(force_refresh: bool):
         nonlocal base_players, is_loading, row_entries, table_ref
         is_loading = True
-        if force_refresh:
-            base_players = []
-            row_entries = []
-            table_ref = None
-        update_table_in_place(filter_input.value or "")
+        status_text.value = f"Season: {CURRENT_SEASON} | Refreshing rankings..."
+        status_text.update()
+        if not base_players:
+            update_table_in_place(filter_input.value or "")
         try:
             scored, updated_at = await asyncio.to_thread(
                 get_cached_ranked_players,
@@ -440,17 +518,19 @@ def create_ranks_view(page: ft.Page, show_toast):
             base_players = scored
             row_entries = []
             table_ref = None
+            is_loading = False
             status_text.value = (
                 f"Season: {CURRENT_SEASON} | {len(base_players)} active players | "
                 f"{_format_updated_label(updated_at)}"
             )
             status_text.update()
-            is_loading = False
             update_table_in_place(filter_input.value or "")
         except Exception as err:
             is_loading = False
             print("Ranks Load Error Traceback:", flush=True)
             traceback.print_exc()
+            table_ref = None
+            row_entries = []
             table_container.content = ft.Text(f"Failed to load ranks: {err}", color=ft.Colors.RED_400)
             table_container.update()
 
