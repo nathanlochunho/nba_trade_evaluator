@@ -200,6 +200,10 @@ def create_ranks_view(page: ft.Page, show_toast):
         padding=ft.Padding.only(top=6),
     )
 
+    total_z_header_text = ft.Text("Total Z", weight=ft.FontWeight.BOLD)
+    row_entries: list[dict] = []
+    table_ref: ft.DataTable | None = None
+
     def _format_updated_label(updated_at: float) -> str:
         if not updated_at:
             return ""
@@ -210,46 +214,12 @@ def create_ranks_view(page: ft.Page, show_toast):
             return f"Updated {age_min}m ago"
         return f"Updated {age_min // 60}h {age_min % 60}m ago"
 
-    def _compute_punted_rankings() -> list[dict]:
-        """Re-computes total Z and rank purely in memory by excluding punted_cats."""
-        active_cats = [c for c in CAT_ORDER if c not in punted_cats]
-        ranked: list[dict] = []
-
-        for item in base_players:
-            cats_z = item.get("cats", {})
-            adj_z = round(sum(float(cats_z.get(c, 0.0)) for c in active_cats), 2)
-            ranked.append({**item, "adj_total_z": adj_z})
-
-        ranked.sort(key=lambda x: x["adj_total_z"], reverse=True)
-        for idx, entry in enumerate(ranked, start=1):
-            entry["adj_rank"] = idx
-
-        return ranked
-
-    def render_table(filter_query: str = ""):
-        if is_loading and not base_players:
-            table_container.content = ft.Row([
-                ft.ProgressRing(width=20, height=20, stroke_width=2.5),
-                ft.Text(f"Fetching active {CURRENT_SEASON} players and computing Z-scores...", size=14),
-            ], spacing=10)
-            return
-
-        ranked_list = _compute_punted_rankings()
-        q = (filter_query or "").strip().lower()
-        filtered = [item for item in ranked_list if not q or q in item["name"].lower()]
-
-        if not filtered:
-            table_container.content = ft.Text("No matching players found.", size=14)
-            return
-
-        total_col_label = (
-            f"Punt Z ({9 - len(punted_cats)}-Cat)" if punted_cats else "Total Z"
-        )
-
+    def _build_table_once():
+        nonlocal table_ref, row_entries
         columns = [
             ft.DataColumn(ft.Text("Rank", weight=ft.FontWeight.BOLD), numeric=True),
             ft.DataColumn(ft.Text("Player", weight=ft.FontWeight.BOLD)),
-            ft.DataColumn(ft.Text(total_col_label, weight=ft.FontWeight.BOLD), numeric=True),
+            ft.DataColumn(total_z_header_text, numeric=True),
             ft.DataColumn(ft.Text("PTS", weight=ft.FontWeight.BOLD), numeric=True),
             ft.DataColumn(ft.Text("REB", weight=ft.FontWeight.BOLD), numeric=True),
             ft.DataColumn(ft.Text("AST", weight=ft.FontWeight.BOLD), numeric=True),
@@ -263,36 +233,41 @@ def create_ranks_view(page: ft.Page, show_toast):
             ft.DataColumn(ft.Text("TO", weight=ft.FontWeight.BOLD), numeric=True),
         ]
 
+        entries: list[dict] = []
         rows: list[ft.DataRow] = []
-        for item in filtered:
-            z_val = item["adj_total_z"]
-            z_color = (
-                ft.Colors.GREEN_400
-                if z_val > 0
-                else (ft.Colors.RED_400 if z_val < 0 else ft.Colors.GREY_300)
-            )
-            rows.append(
-                ft.DataRow(
-                    cells=[
-                        ft.DataCell(ft.Text(f"#{item['adj_rank']}", weight=ft.FontWeight.BOLD)),
-                        ft.DataCell(ft.Text(item["name"], weight=ft.FontWeight.W_600)),
-                        ft.DataCell(ft.Text(f"{z_val:+.2f}", weight=ft.FontWeight.BOLD, color=z_color)),
-                        ft.DataCell(ft.Text(f"{item['pts']:.1f}")),
-                        ft.DataCell(ft.Text(f"{item['reb']:.1f}")),
-                        ft.DataCell(ft.Text(f"{item['ast']:.1f}")),
-                        ft.DataCell(ft.Text(f"{item['stl']:.1f}")),
-                        ft.DataCell(ft.Text(f"{item['blk']:.1f}")),
-                        ft.DataCell(ft.Text(f"{item['fg3m']:.1f}")),
-                        ft.DataCell(ft.Text(f"{item['fg_pct']:.1f}")),
-                        ft.DataCell(ft.Text(f"{item['fga']:.1f}")),
-                        ft.DataCell(ft.Text(f"{item['ft_pct']:.1f}")),
-                        ft.DataCell(ft.Text(f"{item['fta']:.1f}")),
-                        ft.DataCell(ft.Text(f"{item['tov']:.1f}")),
-                    ]
-                )
-            )
 
-        table = ft.DataTable(
+        for item in base_players:
+            rank_txt = ft.Text("#1", weight=ft.FontWeight.BOLD)
+            z_txt = ft.Text("+0.00", weight=ft.FontWeight.BOLD)
+            data_row = ft.DataRow(
+                cells=[
+                    ft.DataCell(rank_txt),
+                    ft.DataCell(ft.Text(item["name"], weight=ft.FontWeight.W_600)),
+                    ft.DataCell(z_txt),
+                    ft.DataCell(ft.Text(f"{item['pts']:.1f}")),
+                    ft.DataCell(ft.Text(f"{item['reb']:.1f}")),
+                    ft.DataCell(ft.Text(f"{item['ast']:.1f}")),
+                    ft.DataCell(ft.Text(f"{item['stl']:.1f}")),
+                    ft.DataCell(ft.Text(f"{item['blk']:.1f}")),
+                    ft.DataCell(ft.Text(f"{item['fg3m']:.1f}")),
+                    ft.DataCell(ft.Text(f"{item['fg_pct']:.1f}")),
+                    ft.DataCell(ft.Text(f"{item['fga']:.1f}")),
+                    ft.DataCell(ft.Text(f"{item['ft_pct']:.1f}")),
+                    ft.DataCell(ft.Text(f"{item['fta']:.1f}")),
+                    ft.DataCell(ft.Text(f"{item['tov']:.1f}")),
+                ]
+            )
+            entries.append({
+                "player": item,
+                "name_lower": str(item.get("name", "")).lower(),
+                "rank_txt": rank_txt,
+                "z_txt": z_txt,
+                "row": data_row,
+            })
+            rows.append(data_row)
+
+        row_entries = entries
+        table_ref = ft.DataTable(
             columns=columns,
             rows=rows,
             column_spacing=14,
@@ -301,14 +276,83 @@ def create_ranks_view(page: ft.Page, show_toast):
             data_row_min_height=34,
             data_row_max_height=38,
         )
-        table_container.content = ft.Row([table], scroll=ft.ScrollMode.AUTO)
+        table_container.content = ft.Row([table_ref], scroll=ft.ScrollMode.AUTO)
+
+    def update_table_in_place(filter_query: str = ""):
+        nonlocal table_ref, row_entries
+        if is_loading and not base_players:
+            table_ref = None
+            row_entries = []
+            table_container.content = ft.Row([
+                ft.ProgressRing(width=20, height=20, stroke_width=2.5),
+                ft.Text(f"Fetching active {CURRENT_SEASON} players and computing Z-scores...", size=14),
+            ], spacing=10)
+            table_container.update()
+            return
+
+        if not base_players:
+            table_ref = None
+            row_entries = []
+            table_container.content = ft.Text("No matching players found.", size=14)
+            table_container.update()
+            return
+
+        rebuilt_container = False
+        if table_ref is None or len(row_entries) != len(base_players):
+            _build_table_once()
+            rebuilt_container = True
+
+        active_cats = [c for c in CAT_ORDER if c not in punted_cats]
+        total_z_header_text.value = (
+            f"Punt Z ({9 - len(punted_cats)}-Cat)" if punted_cats else "Total Z"
+        )
+
+        scored_entries: list[tuple[float, dict]] = []
+        for entry in row_entries:
+            cats_z = entry["player"].get("cats", {})
+            adj_z = round(sum(float(cats_z.get(c, 0.0)) for c in active_cats), 2)
+            scored_entries.append((adj_z, entry))
+
+        scored_entries.sort(key=lambda pair: pair[0], reverse=True)
+
+        q = (filter_query or "").strip().lower()
+        ordered_rows: list[ft.DataRow] = []
+        visible_count = 0
+
+        for idx, (z_val, entry) in enumerate(scored_entries, start=1):
+            matches = (not q) or (q in entry["name_lower"])
+            entry["row"].visible = matches
+            if matches:
+                visible_count += 1
+            entry["rank_txt"].value = f"#{idx}"
+            entry["z_txt"].value = f"{z_val:+.2f}"
+            entry["z_txt"].color = (
+                ft.Colors.GREEN_400
+                if z_val > 0
+                else (ft.Colors.RED_400 if z_val < 0 else ft.Colors.GREY_300)
+            )
+            ordered_rows.append(entry["row"])
+
+        table_ref.rows = ordered_rows
+        if rebuilt_container:
+            table_container.update()
+        else:
+            total_z_header_text.update()
+            table_ref.update()
 
     punt_buttons: dict[str, ft.Container] = {}
 
-    def _sync_punt_button_styles():
+    def _sync_punt_button_styles(only_cat: str | None = None):
+        if only_cat and only_cat in punt_buttons:
+            btn = punt_buttons[only_cat]
+            btn.bgcolor = ft.Colors.RED_600 if only_cat in punted_cats else ft.Colors.GREEN_600
+            btn.update()
+            return
+
         for cat, btn in punt_buttons.items():
             is_punted = cat in punted_cats
             btn.bgcolor = ft.Colors.RED_600 if is_punted else ft.Colors.GREEN_600
+            btn.update()
 
     def handle_punt_click(e, cat: str):
         if cat in punted_cats:
@@ -319,15 +363,13 @@ def create_ranks_view(page: ft.Page, show_toast):
                 return
             punted_cats.add(cat)
 
-        _sync_punt_button_styles()
-        render_table(filter_input.value or "")
-        page.update()
+        _sync_punt_button_styles(only_cat=cat)
+        update_table_in_place(filter_input.value or "")
 
     def clear_punts(e):
         punted_cats.clear()
         _sync_punt_button_styles()
-        render_table(filter_input.value or "")
-        page.update()
+        update_table_in_place(filter_input.value or "")
 
     joined_cat_buttons: list[ft.Control] = []
     total_cats = len(CAT_ORDER)
@@ -382,10 +424,13 @@ def create_ranks_view(page: ft.Page, show_toast):
     )
 
     async def _refresh_async(force_refresh: bool):
-        nonlocal base_players, is_loading
+        nonlocal base_players, is_loading, row_entries, table_ref
         is_loading = True
-        render_table(filter_input.value or "")
-        page.update()
+        if force_refresh:
+            base_players = []
+            row_entries = []
+            table_ref = None
+        update_table_in_place(filter_input.value or "")
         try:
             scored, updated_at = await asyncio.to_thread(
                 get_cached_ranked_players,
@@ -393,19 +438,21 @@ def create_ranks_view(page: ft.Page, show_toast):
                 force_refresh,
             )
             base_players = scored
+            row_entries = []
+            table_ref = None
             status_text.value = (
                 f"Season: {CURRENT_SEASON} | {len(base_players)} active players | "
                 f"{_format_updated_label(updated_at)}"
             )
+            status_text.update()
             is_loading = False
-            render_table(filter_input.value or "")
-            page.update()
+            update_table_in_place(filter_input.value or "")
         except Exception as err:
             is_loading = False
             print("Ranks Load Error Traceback:", flush=True)
             traceback.print_exc()
             table_container.content = ft.Text(f"Failed to load ranks: {err}", color=ft.Colors.RED_400)
-            page.update()
+            table_container.update()
 
     def load_ranks(force_refresh: bool = False):
         if is_loading:
@@ -413,8 +460,7 @@ def create_ranks_view(page: ft.Page, show_toast):
         page.run_task(_refresh_async, force_refresh)
 
     def handle_filter_change(e):
-        render_table(e.control.value or "")
-        page.update()
+        update_table_in_place(e.control.value or "")
 
     filter_input = ft.TextField(
         label="Filter player by name",
