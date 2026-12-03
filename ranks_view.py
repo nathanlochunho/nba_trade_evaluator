@@ -9,7 +9,7 @@ from nba_data import CURRENT_SEASON, get_all_season_players_with_stats
 from evaluator import calculate_player_zscore, CAT_ORDER
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CACHE_TTL_SECONDS = 12 * 60 * 60  # Refresh automatically after 12 hours
+CACHE_TTL_SECONDS = 6 * 60 * 60  # Refresh automatically after 6 hours
 
 CAT_LABELS = {
     "pts": "PTS",
@@ -111,6 +111,7 @@ def get_cached_ranked_players(
 
     return scored, finished_at
 
+
 def ensure_player_in_ranks_cache(
     player_name: str,
     stats: dict,
@@ -171,6 +172,7 @@ def ensure_player_in_ranks_cache(
         }
         _write_disk_cache(clean_season, updated_players, updated_at)
         return True
+
 
 def warm_ranks_cache_in_background(season: str = CURRENT_SEASON) -> None:
     """Startup helper: populates memory/disk cache before the first user clicks Ranks."""
@@ -422,19 +424,29 @@ def create_ranks_view(page: ft.Page, show_toast):
         bgcolor=ft.Colors.with_opacity(0.75, ft.Colors.GREY_900),
     )
 
+    header_row = ft.Row(
+        [
+            ft.Text(
+                f"🏆 {CURRENT_SEASON} Player Rankings (by Total Z-Score)",
+                size=18,
+                weight=ft.FontWeight.BOLD,
+            ),
+            ft.Button(
+                content=ft.Text("Refresh"),
+                icon=ft.Icons.REFRESH,
+                on_click=lambda e: load_ranks(force_refresh=True),
+            ),
+        ],
+        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+    )
+
     view = ft.Container(
         content=ft.Column([
-            ft.Text(f"🏆 {CURRENT_SEASON} Player Rankings (by Total Z-Score)", size=18, weight=ft.FontWeight.BOLD),
+            header_row,
             status_text,
             punt_bar,
-            ft.Row([
-                filter_input,
-                ft.Button(
-                    content=ft.Text("Refresh"),
-                    icon=ft.Icons.REFRESH,
-                    on_click=lambda e: load_ranks(force_refresh=True),
-                ),
-            ]),
+            filter_input,
             table_container,
         ], spacing=10),
         padding=12,
