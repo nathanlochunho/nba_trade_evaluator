@@ -1,4 +1,5 @@
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import re
 from typing import Any
@@ -590,3 +591,96 @@ def get_player_9cat_stats(
             flush=True,
         )
         return None
+    
+
+def _supplement_with_search_queries(
+    season: str,
+    by_id: dict[str, dict[str, Any]],
+    timeout: float = 15.0,
+) -> None:
+    """Fills in any active players found by search_player_by_name that were missed by byathlete."""
+    for seed in ("a", "e", "i", "o", "u"):
+        try:
+            matches = search_player_by_name(seed, max_results=50, season=season) or []
+        except Exception:
+            continue
+
+        for m in matches:
+            ath_id = str(m.get("id") or "").strip()
+            if not ath_id or ath_id in by_id:
+                continue
+            try:
+                stats = get_player_9cat_stats(ath_id, season=season, timeout=timeout)
+            except Exception:
+                stats = None
+            if stats:
+                by_id[ath_id] = {
+                    "name": m.get("full_name", "Unknown"),
+                    "season": season,
+                    **stats,
+                }
+
+
+def get_all_season_players_with_stats(
+    season: str = CURRENT_SEASON,
+    timeout: float = 15.0,
+    max_workers: int = 8,
+) -> list[dict[str, Any]]:
+    """Returns active players and their 9-cat + FGA/FTA stats for `season`."""
+    clean_season = (season or CURRENT_SEASON).strip()
+    espn_year = season_to_espn_year(clean_season)
+    payloads = _get_byathlete_payloads(espn_year, timeout=timeout)
+
+    athletes_by_id: dict[str, dict[str, Any]] = {}
+    inline_stats_by_id: dict[str, dict[str, Any]] = {}
+
+    for payload in payloads:
+        for p in _extract_athletes_from_byathlete_payload(payload):
+            ath_id = p["id"]
+            if ath_id not in athletes_by_id:
+                athletes_by_id[ath_id] = p
+            if ath_id not in inline_stats_by_id:
+                extracted = _extract_season_avg_from_payload(payload, ath_id, clean_season, espn_year)
+                if extracted:
+                    _STATS_CACHE[(ath_id, espn_year)] = extracted
+                    inline_stats_by_id[ath_id] = extracted
+
+    # Use a dict keyed by ath_id so duplicates can be skipped cleanly
+    results_by_id: dict[str, dict[str, Any]] = {}
+    missing_ids: list[str] = []
+
+    for ath_id, info in athletes_by_id.items():
+        stats = inline_stats_by_id.get(ath_id)
+        if stats:
+            results_by_id[ath_id] = {
+                "name": info["full_name"],
+                "season": clean_season,
+                **stats,
+            }
+        else:
+            missing_ids.append(ath_id)
+
+    if missing_ids:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            future_to_id = {
+                pool.submit(get_player_9cat_stats, ath_id, clean_season, timeout): ath_id
+                for ath_id in missing_ids
+            }
+            for fut in as_completed(future_to_id):
+                ath_id = future_to_id[fut]
+                try:
+                    stats = fut.result()
+                except Exception:
+                    stats = None
+                if stats:
+                    info = athletes_by_id[ath_id]
+                    results_by_id[ath_id] = {
+                        "name": info["full_name"],
+                        "season": clean_season,
+                        **stats,
+                    }
+
+    # <-- Add this call here before returning
+    _supplement_with_search_queries(clean_season, results_by_id, timeout=timeout)
+
+    return list(results_by_id.values())
