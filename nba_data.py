@@ -1,6 +1,7 @@
 from __future__ import annotations
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from decimal import Decimal, ROUND_HALF_UP
 import re
 from typing import Any
 
@@ -24,6 +25,7 @@ HEADERS = {
         "Chrome/126.0.0.0 Mobile Safari/537.36"
     ),
     "Accept": "application/json",
+    "Cache-Control": "no-cache",
 }
 
 SEASON_TO_ESPN_YEAR = {
@@ -36,6 +38,20 @@ _PLAYER_CACHE: dict[str, list[dict[str, Any]]] = {}
 _BY_ATHLETE_PAGES_CACHE: dict[int, list[dict[str, Any]]] = {}
 _SEARCH_CACHE: dict[tuple[str, int], list[dict[str, Any]]] = {}
 _STATS_CACHE: dict[tuple[str, int], dict[str, Any] | None] = {}
+
+
+def _round_stat(val: float | int | None, decimals: int = 1) -> float:
+    """Rounds half-up (standard sports-site rounding) rather than Python half-to-even."""
+    if val is None:
+        return 0.0
+    try:
+        d = Decimal(str(float(val)))
+        if d.is_nan() or d.is_infinite():
+            return 0.0
+        quantum = Decimal("0." + ("0" * decimals)) if decimals > 0 else Decimal("1")
+        return float(d.quantize(quantum, rounding=ROUND_HALF_UP))
+    except Exception:
+        return round(float(val or 0.0), decimals)
 
 
 def season_to_espn_year(season: str) -> int:
@@ -99,9 +115,13 @@ def _row_to_stat_dict(labels: list[str], values: list[Any]) -> dict[str, Any]:
     return mapping
 
 
-def _get_byathlete_payloads(espn_year: int, timeout: float = 15.0) -> list[dict[str, Any]]:
+def _get_byathlete_payloads(
+    espn_year: int,
+    timeout: float = 15.0,
+    bypass_cache: bool = False,
+) -> list[dict[str, Any]]:
     """Fetches and caches paginated byathlete responses for a given ESPN season year."""
-    if espn_year in _BY_ATHLETE_PAGES_CACHE and _BY_ATHLETE_PAGES_CACHE[espn_year]:
+    if not bypass_cache and espn_year in _BY_ATHLETE_PAGES_CACHE and _BY_ATHLETE_PAGES_CACHE[espn_year]:
         return _BY_ATHLETE_PAGES_CACHE[espn_year]
 
     payloads: list[dict[str, Any]] = []
@@ -137,6 +157,8 @@ def _get_byathlete_payloads(espn_year: int, timeout: float = 15.0) -> list[dict[
 
     if payloads:
         _BY_ATHLETE_PAGES_CACHE[espn_year] = payloads
+    elif bypass_cache and espn_year in _BY_ATHLETE_PAGES_CACHE:
+        return _BY_ATHLETE_PAGES_CACHE[espn_year]
     return payloads
 
 
@@ -252,17 +274,17 @@ def _extract_season_avg_from_payload(
             "season": season,
             "source": "espn_season_avg",
             "gp": int(gp_val) if gp_val is not None else 0,
-            "pts": round(pts or 0.0, 1),
-            "reb": round(reb or 0.0, 1),
-            "ast": round(ast or 0.0, 1),
-            "stl": round(_parse_float(row.get("STL")) or 0.0, 1),
-            "blk": round(_parse_float(row.get("BLK")) or 0.0, 1),
-            "fg3m": round(_parse_float(row.get("3PM") or row.get("FG3M")) or 0.0, 1),
-            "fg_pct": round(fg_pct or 0.0, 1),
-            "fga": round(fga_val or 0.0, 1),
-            "ft_pct": round(ft_pct or 0.0, 1),
-            "fta": round(fta_val or 0.0, 1),
-            "tov": round(_parse_float(row.get("TO") or row.get("TOV")) or 0.0, 1),
+            "pts": _round_stat(pts, 1),
+            "reb": _round_stat(reb, 1),
+            "ast": _round_stat(ast, 1),
+            "stl": _round_stat(_parse_float(row.get("STL")), 1),
+            "blk": _round_stat(_parse_float(row.get("BLK")), 1),
+            "fg3m": _round_stat(_parse_float(row.get("3PM") or row.get("FG3M")), 1),
+            "fg_pct": _round_stat(fg_pct, 1),
+            "fga": _round_stat(fga_val, 1),
+            "ft_pct": _round_stat(ft_pct, 1),
+            "fta": _round_stat(fta_val, 1),
+            "tov": _round_stat(_parse_float(row.get("TO") or row.get("TOV")), 1),
         }
 
     return None
@@ -532,17 +554,17 @@ def _compute_stats_from_gamelog(
         "season": season,
         "source": "gamelog_fallback",
         "gp": games_counted,
-        "pts": round(tot_pts / games_counted, 1),
-        "reb": round(tot_reb / games_counted, 1),
-        "ast": round(tot_ast / games_counted, 1),
-        "stl": round(tot_stl / games_counted, 1),
-        "blk": round(tot_blk / games_counted, 1),
-        "fg3m": round(tot_3pm / games_counted, 1),
-        "fg_pct": round(fg_pct, 1),
-        "fga": round(tot_fga / games_counted, 1),
-        "ft_pct": round(ft_pct, 1),
-        "fta": round(tot_fta / games_counted, 1),
-        "tov": round(tot_tov / games_counted, 1),
+        "pts": _round_stat(tot_pts / games_counted, 1),
+        "reb": _round_stat(tot_reb / games_counted, 1),
+        "ast": _round_stat(tot_ast / games_counted, 1),
+        "stl": _round_stat(tot_stl / games_counted, 1),
+        "blk": _round_stat(tot_blk / games_counted, 1),
+        "fg3m": _round_stat(tot_3pm / games_counted, 1),
+        "fg_pct": _round_stat(fg_pct, 1),
+        "fga": _round_stat(tot_fga / games_counted, 1),
+        "ft_pct": _round_stat(ft_pct, 1),
+        "fta": _round_stat(tot_fta / games_counted, 1),
+        "tov": _round_stat(tot_tov / games_counted, 1),
     }
 
 
@@ -550,6 +572,7 @@ def get_player_9cat_stats(
     player_id: str | int,
     season: str = CURRENT_SEASON,
     timeout: float = 15.0,
+    bypass_cache: bool = False,
 ) -> dict[str, Any] | None:
     """Fetches ESPN's season averages directly when available, falling back to gamelog."""
     ath_id = str(player_id).strip()
@@ -558,16 +581,16 @@ def get_player_9cat_stats(
 
     espn_year = season_to_espn_year(season)
     cache_key = (ath_id, espn_year)
-    if cache_key in _STATS_CACHE:
+    if not bypass_cache and cache_key in _STATS_CACHE:
         return _STATS_CACHE[cache_key]
 
     # 1. Direct ESPN season averages via byathlete
-    for payload in _get_byathlete_payloads(espn_year, timeout=timeout):
+    for payload in _get_byathlete_payloads(espn_year, timeout=timeout, bypass_cache=bypass_cache):
         direct_stats = _extract_season_avg_from_payload(payload, ath_id, season, espn_year)
         if direct_stats is not None:
             print(
                 f"[STATS] Using direct ESPN season avg for player {ath_id} "
-                f"(season={season} -> {espn_year})",
+                f"(season={season} -> {espn_year}, bypass_cache={bypass_cache})",
                 flush=True,
             )
             _STATS_CACHE[cache_key] = direct_stats
@@ -582,7 +605,8 @@ def get_player_9cat_stats(
                 f"used gamelog fallback (season={season} -> {espn_year})",
                 flush=True,
             )
-        _STATS_CACHE[cache_key] = fallback_stats
+        if not bypass_cache:
+            _STATS_CACHE[cache_key] = fallback_stats
         return fallback_stats
     except Exception as e:
         print(
@@ -591,7 +615,7 @@ def get_player_9cat_stats(
             flush=True,
         )
         return None
-    
+
 
 def _supplement_with_search_queries(
     season: str,
@@ -645,7 +669,6 @@ def get_all_season_players_with_stats(
                     _STATS_CACHE[(ath_id, espn_year)] = extracted
                     inline_stats_by_id[ath_id] = extracted
 
-    # Use a dict keyed by ath_id so duplicates can be skipped cleanly
     results_by_id: dict[str, dict[str, Any]] = {}
     missing_ids: list[str] = []
 
@@ -680,7 +703,6 @@ def get_all_season_players_with_stats(
                         **stats,
                     }
 
-    # <-- Add this call here before returning
     _supplement_with_search_queries(clean_season, results_by_id, timeout=timeout)
 
     return list(results_by_id.values())

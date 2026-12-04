@@ -266,7 +266,7 @@ def create_analyzer_view(page: ft.Page, show_toast) -> ft.Column:
             return
 
         player_info = matches[0]
-        stats = get_player_9cat_stats(player_info["id"], season=selected_season)
+        stats = get_player_9cat_stats(player_info["id"], season=selected_season, bypass_cache=True)
 
         if not stats:
             show_toast(f"No stats found for {player_info['full_name']} in {selected_season}")

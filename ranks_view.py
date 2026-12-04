@@ -9,7 +9,7 @@ from nba_data import CURRENT_SEASON, get_all_season_players_with_stats, get_play
 from evaluator import calculate_player_zscore, CAT_ORDER
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CACHE_TTL_SECONDS = 6 * 60 * 60  # Refresh automatically after 6 hours
+CACHE_TTL_SECONDS = 12 * 60 * 60  # Refresh automatically after 6 hours
 
 CAT_LABELS = {
     "pts": "PTS",
@@ -302,6 +302,7 @@ def create_ranks_view(page: ft.Page, show_toast):
             ft.DataColumn(ft.Text("Rank", weight=ft.FontWeight.BOLD), numeric=True),
             ft.DataColumn(ft.Text("Player", weight=ft.FontWeight.BOLD)),
             ft.DataColumn(total_z_header_text, numeric=True),
+            ft.DataColumn(ft.Text("GP", weight=ft.FontWeight.BOLD), numeric=True),
             ft.DataColumn(ft.Text("PTS", weight=ft.FontWeight.BOLD), numeric=True),
             ft.DataColumn(ft.Text("REB", weight=ft.FontWeight.BOLD), numeric=True),
             ft.DataColumn(ft.Text("AST", weight=ft.FontWeight.BOLD), numeric=True),
@@ -321,11 +322,13 @@ def create_ranks_view(page: ft.Page, show_toast):
         for item in base_players:
             rank_txt = ft.Text("#1", weight=ft.FontWeight.BOLD)
             z_txt = ft.Text("+0.00", weight=ft.FontWeight.BOLD)
+            gp_val = int(item.get("gp") or 0)
             data_row = ft.DataRow(
                 cells=[
                     ft.DataCell(rank_txt),
                     ft.DataCell(ft.Text(item["name"], weight=ft.FontWeight.W_600)),
                     ft.DataCell(z_txt),
+                    ft.DataCell(ft.Text(f"{gp_val}")),
                     ft.DataCell(ft.Text(f"{item['pts']:.1f}")),
                     ft.DataCell(ft.Text(f"{item['reb']:.1f}")),
                     ft.DataCell(ft.Text(f"{item['ast']:.1f}")),
@@ -567,14 +570,32 @@ def create_ranks_view(page: ft.Page, show_toast):
         vertical_alignment=ft.CrossAxisAlignment.CENTER,
     )
 
-    view = ft.Container(
-        content=ft.Column([
+    top_controls = ft.Column(
+        [
             header_row,
             status_text,
             punt_bar,
             filter_input,
-            table_container,
-        ], spacing=10),
+        ],
+        spacing=10,
+    )
+
+    scrollable_table_area = ft.Column(
+        [table_container],
+        scroll=ft.ScrollMode.AUTO,
+        expand=True,
+    )
+
+    view = ft.Container(
+        content=ft.Column(
+            [
+                top_controls,
+                scrollable_table_area,
+            ],
+            spacing=10,
+            expand=True,
+        ),
+        expand=True,
         padding=12,
         border_radius=8,
         bgcolor=ft.Colors.with_opacity(0.82, ft.Colors.GREY_900),

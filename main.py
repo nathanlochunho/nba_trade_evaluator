@@ -15,7 +15,6 @@ def main(page: ft.Page):
     page.title = "NBA 9-Cat Trade Evaluator"
     page.theme_mode = ft.ThemeMode.DARK
     page.padding = 0
-    page.scroll = ft.ScrollMode.AUTO
 
     def show_toast(msg: str):
         print(f"[UI TOAST] {msg}", flush=True)
@@ -26,11 +25,17 @@ def main(page: ft.Page):
     analyzer_view = create_analyzer_view(page, show_toast)
     ranks_view, load_ranks = create_ranks_view(page, show_toast)
 
+    analyzer_scroll_area = ft.Column(
+        [analyzer_view],
+        scroll=ft.ScrollMode.AUTO,
+        expand=True,
+    )
+
     def handle_page_change(e):
         selected_vals = list(e.control.selected or ["analyzer"])
         active = selected_vals[0] if selected_vals else "analyzer"
         is_ranks = active == "ranks"
-        analyzer_view.visible = not is_ranks
+        analyzer_scroll_area.visible = not is_ranks
         ranks_view.visible = is_ranks
         if is_ranks:
             load_ranks(force_refresh=False)
@@ -59,14 +64,20 @@ def main(page: ft.Page):
             bgcolor=ft.Colors.with_opacity(0.65, ft.Colors.BLACK) if use_bg_image else "#121212",
             image=bg_image,
             content=ft.SafeArea(
+                expand=True,
                 content=ft.Container(
+                    expand=True,
                     padding=ft.Padding.only(left=15, right=15, top=20, bottom=20),
-                    content=ft.Column([
-                        ft.Text("🏀 NBA 9-Cats Trade Evaluator", size=24, weight=ft.FontWeight.BOLD),
-                        switcher,
-                        analyzer_view,
-                        ranks_view,
-                    ], spacing=10),
+                    content=ft.Column(
+                        [
+                            ft.Text("🏀 NBA 9-Cats Trade Evaluator", size=24, weight=ft.FontWeight.BOLD),
+                            switcher,
+                            analyzer_scroll_area,
+                            ranks_view,
+                        ],
+                        spacing=10,
+                        expand=True,
+                    ),
                 ),
             ),
         )
